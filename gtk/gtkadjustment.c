@@ -614,8 +614,13 @@ gtk_adjustment_set_lower (GtkAdjustment *adjustment,
 
   if (lower != priv->lower)
     {
+      g_object_freeze_notify (G_OBJECT (adjustment));
+
       priv->lower = lower;
       g_object_notify_by_pspec (G_OBJECT (adjustment), adjustment_props[PROP_LOWER]);
+      adjustment_set_value (adjustment, priv->value);
+
+      g_object_thaw_notify (G_OBJECT (adjustment));
     }
 }
 
@@ -661,8 +666,13 @@ gtk_adjustment_set_upper (GtkAdjustment *adjustment,
 
   if (upper != priv->upper)
     {
+      g_object_freeze_notify (G_OBJECT (adjustment));
+
       priv->upper = upper;
       g_object_notify_by_pspec (G_OBJECT (adjustment), adjustment_props[PROP_UPPER]);
+      adjustment_set_value (adjustment, priv->value);
+
+      g_object_thaw_notify (G_OBJECT (adjustment));
     }
 }
 
