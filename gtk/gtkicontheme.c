@@ -1075,7 +1075,7 @@ gtk_icon_theme_class_init (GtkIconThemeClass *klass)
    *
    * Unless set to a different value, this will be the value of
    * the `GtkSettings:gtk-icon-theme-name` property of the `GtkSettings`
-   * object associated to the display of the icontheme object. 
+   * object associated to the display of the icontheme object.
    */
   props[PROP_THEME_NAME] =
       g_param_spec_string ("theme-name", NULL, NULL,
@@ -1544,7 +1544,7 @@ gtk_icon_theme_add_search_path (GtkIconTheme *self,
 
   g_return_if_fail (GTK_IS_ICON_THEME (self));
   g_return_if_fail (path != NULL);
- 
+
   len = g_strv_length (self->search_path);
   paths = g_new (char *, len + 2);
   memcpy (paths, self->search_path, sizeof (char *) * len);
@@ -1559,7 +1559,7 @@ gtk_icon_theme_add_search_path (GtkIconTheme *self,
 /**
  * gtk_icon_theme_set_resource_path:
  * @self: a `GtkIconTheme`
- * @path: (array zero-terminated=1) (element-type utf8) (nullable): 
+ * @path: (array zero-terminated=1) (element-type utf8) (nullable):
  *   NULL-terminated array of resource paths
  *   that are searched for icons
  *
@@ -1645,7 +1645,7 @@ gtk_icon_theme_add_resource_path (GtkIconTheme *self,
 
   g_return_if_fail (GTK_IS_ICON_THEME (self));
   g_return_if_fail (path != NULL);
- 
+
   len = g_strv_length (self->resource_path);
   paths = g_new (char *, len + 2);
   memcpy (paths, self->resource_path, sizeof (char *) * len);
@@ -2172,38 +2172,23 @@ real_choose_icon (GtkIconTheme      *self,
   if (icon)
     return icon;
 
-  /* For symbolic icons, do a search in all registered themes first;
-   * a theme that inherits them from a parent theme might provide
-   * an alternative full-color version, but still expect the symbolic icon
-   * to show up instead.
-   *
-   * In other words: We prefer symbolic icons in inherited themes over
-   * generic icons in the theme.
-   */
-  for (l = self->themes; l; l = l->next)
+
+  /* Starting from the most specific icon name, search the theme and
+   * its parent themes recursively until the first match. If no theme
+   * has a match, retry the search with progressively more generic
+   * icons. In other words we traverse the (icon, theme) grid in
+   * "theme-major" order (for i in icons; for t in themes; ...) */
+
+  for (i = 0; icon_names[i]; i++)
     {
-      theme = l->data;
-      for (i = 0; icon_names[i] && icon_name_is_symbolic (icon_names[i], -1); i++)
+      for (l = self->themes; l; l = l->next)
         {
+          theme = l->data;
+
           icon_name = gtk_string_set_lookup (&self->icons, icon_names[i]);
           if (icon_name)
             {
-              icon = theme_lookup_icon (theme, icon_name, size, scale, self->pixbuf_supports_svg);
-              if (icon)
-                goto out;
-            }
-        }
-    }
-
-  for (l = self->themes; l; l = l->next)
-    {
-      theme = l->data;
-
-      for (i = 0; icon_names[i]; i++)
-        {
-          icon_name = gtk_string_set_lookup (&self->icons, icon_names[i]);
-          if (icon_name)
-            {
+              g_debug ("Searching theme %s for icon %s", theme->name, icon_name);
               icon = theme_lookup_icon (theme, icon_name, size, scale, self->pixbuf_supports_svg);
               if (icon)
                 goto out;
@@ -4127,4 +4112,3 @@ gtk_icon_theme_get_display (GtkIconTheme *self)
 
   return self->display;
 }
-
