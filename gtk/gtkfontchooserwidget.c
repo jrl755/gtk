@@ -3030,6 +3030,28 @@ gtk_font_chooser_widget_set_language (GtkFontChooserWidget *fontchooser,
   g_object_notify (G_OBJECT (fontchooser), "language");
 
   gtk_font_chooser_widget_update_preview_attributes (fontchooser);
+  
+  if (fontchooser->language_selection)
+    {
+      guint i, n_items;
+      
+      n_items = g_list_model_get_n_items (G_LIST_MODEL (fontchooser->language_filtered_model));
+      for (i = 0; i < n_items; i++)
+        {
+          GtkStringObject *obj = g_list_model_get_item (G_LIST_MODEL (fontchooser->language_filtered_model), i);
+          if (obj)
+            {
+              const char *code = gtk_string_object_get_string (obj);
+              if (g_strcmp0 (code, language) == 0)
+                {
+                  gtk_single_selection_set_selected (fontchooser->language_selection, i);
+                  g_object_unref (obj);
+                  break;
+                }
+              g_object_unref (obj);
+            }
+        }
+    }
 }
 
 static void
