@@ -224,13 +224,15 @@ update_shadow_size (GdkSurface *surface,
   if (impl->shadow_left == shadow_left &&
       impl->shadow_right == shadow_right &&
       impl->shadow_top == shadow_top &&
-      impl->shadow_bottom == shadow_bottom)
+      impl->shadow_bottom == shadow_bottom &&
+      impl->shadow_scale == impl->surface_scale)
     return;
 
   impl->shadow_left = shadow_left;
   impl->shadow_right = shadow_right;
   impl->shadow_top = shadow_top;
   impl->shadow_bottom = shadow_bottom;
+  impl->shadow_scale = impl->surface_scale;
 
   data[0] = shadow_left * impl->surface_scale;
   data[1] = shadow_right * impl->surface_scale;
