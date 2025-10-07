@@ -2055,13 +2055,20 @@ void
 gdk_surface_set_input_region (GdkSurface     *surface,
                               cairo_region_t *region)
 {
+  int current_scale;
+
   g_return_if_fail (GDK_IS_SURFACE (surface));
+
+  current_scale = gdk_surface_get_scale (surface);
 
   if (GDK_SURFACE_DESTROYED (surface))
     return;
 
-  if (cairo_region_equal (surface->input_region, region))
+  if (cairo_region_equal (surface->input_region, region) &&
+      surface->input_region_scale == current_scale)
     return;
+
+  surface->input_region_scale = current_scale;
 
   if (surface->input_region)
     cairo_region_destroy (surface->input_region);
@@ -3192,7 +3199,7 @@ gdk_surface_set_attached_context (GdkSurface     *self,
                                   GdkDrawContext *context)
 {
   GdkSurfacePrivate *priv = gdk_surface_get_instance_private (self);
-  
+
   priv->attached_context = context;
 }
 

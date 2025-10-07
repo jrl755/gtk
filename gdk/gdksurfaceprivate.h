@@ -87,6 +87,7 @@ struct _GdkSurface
   GHashTable *device_cursor;
 
   cairo_region_t *input_region;
+  int input_region_scale;
 
   GList *devices_inside;
 
