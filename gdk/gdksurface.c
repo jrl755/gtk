@@ -2671,14 +2671,20 @@ gdk_surface_set_opaque_rect (GdkSurface            *self,
 {
   GdkSurfacePrivate *priv = gdk_surface_get_instance_private (self);
   cairo_rectangle_int_t opaque;
+  int current_scale;
 
   if (rect)
     gsk_rect_to_cairo_shrink (rect, &opaque);
   else
     opaque = (cairo_rectangle_int_t) { 0, 0, 0, 0 };
 
-  if (gdk_rectangle_equal (&priv->opaque_rect, &opaque))
+  current_scale = gdk_surface_get_scale(self);
+
+  if (gdk_rectangle_equal (&priv->opaque_rect, &opaque) &&
+      priv->opaque_region_scale == current_scale)
     return;
+
+  priv->opaque_region_scale = current_scale;
 
   priv->opaque_rect = opaque;
 
