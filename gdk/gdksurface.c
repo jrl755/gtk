@@ -74,6 +74,7 @@ struct _GdkSurfacePrivate
 {
   cairo_region_t *opaque_region;
   cairo_rectangle_int_t opaque_rect; /* This is different from the region */
+  int opaque_region_scale;
 
   GdkDrawContext *attached_context;
   gpointer widget;
@@ -2635,12 +2636,18 @@ gdk_surface_set_opaque_region (GdkSurface      *surface,
                                cairo_region_t *region)
 {
   GdkSurfacePrivate *priv = gdk_surface_get_instance_private (surface);
+  int current_scale;
 
   g_return_if_fail (GDK_IS_SURFACE (surface));
   g_return_if_fail (!GDK_SURFACE_DESTROYED (surface));
 
-  if (cairo_region_equal (priv->opaque_region, region))
+  current_scale = gdk_surface_get_scale (surface);
+
+  if (cairo_region_equal (priv->opaque_region, region) &&
+      priv->opaque_region_scale == current_scale)
     return;
+
+  priv->opaque_region_scale = current_scale;
 
   g_clear_pointer (&priv->opaque_region, cairo_region_destroy);
 
