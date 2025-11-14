@@ -23,16 +23,22 @@
 
 #include "gskrendernodeparserprivate.h"
 
+#include "gskcaironodeprivate.h"
+#include "gskcolornodeprivate.h"
+#include "gskcomponenttransferprivate.h"
+#include "gskcontainernodeprivate.h"
+#include "gskcopynode.h"
+#include "gskdebugnode.h"
+#include "gskenumtypes.h"
+#include "gskgradientprivate.h"
+#include "gskpastenode.h"
 #include "gskpath.h"
 #include "gskpathbuilder.h"
+#include "gskprivate.h"
 #include "gskroundedrectprivate.h"
 #include "gskrendernodeprivate.h"
 #include "gskstroke.h"
 #include "gsktransformprivate.h"
-#include "gskenumtypes.h"
-#include "gskcomponenttransferprivate.h"
-#include "gskprivate.h"
-#include "gskgradientprivate.h"
 
 #include "gdk/gdkcolorstateprivate.h"
 #include "gdk/gdkcolorprivate.h"
@@ -1805,6 +1811,14 @@ parse_mask_mode (GtkCssParser *parser,
   return FALSE;
 }
 
+static gboolean
+parse_porter_duff (GtkCssParser *parser,
+                   Context      *context,
+                   gpointer      out_rule)
+{
+  return parse_enum (parser, GSK_TYPE_PORTER_DUFF, out_rule);
+}
+
 static PangoFont *
 font_from_string (PangoFontMap *fontmap,
                   const char   *string,
@@ -3053,8 +3067,10 @@ parse_mask_node (GtkCssParser *parser,
   GskRenderNode *source = NULL;
   GskRenderNode *mask = NULL;
   GskMaskMode mode = GSK_MASK_MODE_ALPHA;
+  GskPorterDuff porter_duff = GSK_PORTER_DUFF_SOURCE_OVER_DEST; 
   const Declaration declarations[] = {
     { "mode", parse_mask_mode, NULL, &mode },
+    { "porter-duff", parse_porter_duff, NULL, &porter_duff },
     { "source", parse_node, clear_node, &source },
     { "mask", parse_node, clear_node, &mask },
   };
@@ -3066,7 +3082,7 @@ parse_mask_node (GtkCssParser *parser,
   if (mask == NULL)
     mask = gsk_color_node_new (&GDK_RGBA("AAFF00"), &GRAPHENE_RECT_INIT (0, 0, 50, 50));
 
-  result = gsk_mask_node_new (source, mask, mode);
+  result = gsk_mask_node_new_porter_duff (source, mask, mode, porter_duff);
 
   gsk_render_node_unref (source);
   gsk_render_node_unref (mask);
@@ -3969,6 +3985,46 @@ parse_component_transfer_node (GtkCssParser *parser,
   return result;
 }
 
+static GskRenderNode *
+parse_copy_node (GtkCssParser *parser,
+                 Context      *context)
+{
+  GskRenderNode *child = NULL;
+  const Declaration declarations[] = {
+    { "child", parse_node, clear_node, &child },
+  };
+  GskRenderNode *result;
+
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
+  if (child == NULL)
+    child = create_default_render_node ();
+
+  result = gsk_copy_node_new (child);
+
+  gsk_render_node_unref (child);
+
+  return result;
+}
+
+static GskRenderNode *
+parse_paste_node (GtkCssParser *parser,
+                  Context      *context)
+{
+  graphene_rect_t bounds = GRAPHENE_RECT_INIT (0, 0, 50, 50);
+  gsize depth = 0;
+  const Declaration declarations[] = {
+    { "bounds", parse_rect, NULL, &bounds },
+    { "depth", parse_size, NULL, &depth},
+  };
+  GskRenderNode *node;
+
+  parse_declarations (parser, context, declarations, G_N_ELEMENTS (declarations));
+
+  node = gsk_paste_node_new (&bounds, depth);
+
+  return node;
+}
+
 static gboolean
 parse_node (GtkCssParser *parser,
             Context      *context,
@@ -4009,6 +4065,8 @@ parse_node (GtkCssParser *parser,
     { "mask", parse_mask_node },
     { "subsurface", parse_subsurface_node },
     { "component-transfer", parse_component_transfer_node },
+    { "copy", parse_copy_node },
+    { "paste", parse_paste_node },
   };
   GskRenderNode **node_p = out_node;
   guint i;
@@ -4282,6 +4340,7 @@ printer_init_duplicates_for_node (Printer       *printer,
     case GSK_REPEATING_RADIAL_GRADIENT_NODE:
     case GSK_CONIC_GRADIENT_NODE:
     case GSK_CAIRO_NODE:
+    case GSK_PASTE_NODE:
       /* no children */
       break;
 
@@ -4382,6 +4441,10 @@ G_GNUC_END_IGNORE_DEPRECATIONS
 
     case GSK_COMPONENT_TRANSFER_NODE:
       printer_init_duplicates_for_node (printer, gsk_component_transfer_node_get_child (node));
+      break;
+
+    case GSK_COPY_NODE:
+      printer_init_duplicates_for_node (printer, gsk_copy_node_get_child (node));
       break;
 
     default:
@@ -4582,6 +4645,15 @@ append_unsigned_param (Printer    *p,
 {
   _indent (p);
   g_string_append_printf (p->str, "%s: %u;\n", param_name, value);
+}
+
+static void
+append_size_param (Printer    *p,
+                   const char *param_name,
+                   gsize       value)
+{
+  _indent (p);
+  g_string_append_printf (p->str, "%s: %" G_GSIZE_FORMAT ";\n", param_name, value);
 }
 
 static void
@@ -6157,6 +6229,7 @@ G_GNUC_END_IGNORE_DEPRECATIONS
           }
         append_node_param (p, "source", gsk_mask_node_get_source (node));
         append_node_param (p, "mask", gsk_mask_node_get_mask (node));
+        append_enum_param (p, "porter-duff", GSK_TYPE_PORTER_DUFF, gsk_mask_node_get_porter_duff (node));
 
         end_node (p);
       }
@@ -6240,6 +6313,24 @@ G_GNUC_END_IGNORE_DEPRECATIONS
         append_component_transfer_param (p, "blue", gsk_component_transfer_node_get_transfer (node, 2));
         append_component_transfer_param (p, "alpha", gsk_component_transfer_node_get_transfer (node, 3));
 
+        end_node (p);
+      }
+      break;
+
+    case GSK_COPY_NODE:
+      {
+        start_node (p, "copy", node_name);
+        append_node_param (p, "child", gsk_debug_node_get_child (node));
+        end_node (p);
+      }
+      break;
+
+    case GSK_PASTE_NODE:
+      {
+        start_node (p, "paste", node_name);
+        append_rect_param (p, "bounds", &node->bounds);
+        if (gsk_paste_node_get_depth (node) != 0)
+          append_size_param (p, "depth", gsk_paste_node_get_depth (node));
         end_node (p);
       }
       break;

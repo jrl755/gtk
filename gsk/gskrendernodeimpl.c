@@ -22,8 +22,9 @@
 
 #include "gskcairoblurprivate.h"
 #include "gskcairorenderer.h"
+#include "gskcolornode.h"
+#include "gskcontainernode.h"
 #include "gskdebugprivate.h"
-#include "gskdiffprivate.h"
 #include "gskpathprivate.h"
 #include "gskrectprivate.h"
 #include "gskrendererprivate.h"
@@ -97,6 +98,92 @@ has_empty_clip (cairo_t *cr)
   return x1 >= x2 || y1 >= y2;
 }
 
+static gboolean
+gsk_porter_duff_is_bound_by_source (GskPorterDuff porter_duff)
+{
+  switch (porter_duff)
+    {
+      case GSK_PORTER_DUFF_DEST: /* this is a no-op */
+      case GSK_PORTER_DUFF_SOURCE_OVER_DEST:
+      case GSK_PORTER_DUFF_DEST_OVER_SOURCE:
+      case GSK_PORTER_DUFF_DEST_OUT_SOURCE:
+      case GSK_PORTER_DUFF_SOURCE_ATOP_DEST:
+      case GSK_PORTER_DUFF_XOR:
+        return TRUE;
+
+      case GSK_PORTER_DUFF_SOURCE:
+      case GSK_PORTER_DUFF_SOURCE_IN_DEST:
+      case GSK_PORTER_DUFF_DEST_IN_SOURCE:
+      case GSK_PORTER_DUFF_SOURCE_OUT_DEST:
+      case GSK_PORTER_DUFF_DEST_ATOP_SOURCE:
+      case GSK_PORTER_DUFF_CLEAR:
+        return FALSE;
+
+      default:
+        g_return_val_if_reached (TRUE);
+    }
+}
+
+static cairo_operator_t
+gsk_porter_duff_to_cairo_operator (GskPorterDuff porter_duff)
+{
+  switch (porter_duff)
+    {
+      case GSK_PORTER_DUFF_SOURCE:
+        return CAIRO_OPERATOR_SOURCE;
+      case GSK_PORTER_DUFF_DEST:
+        return CAIRO_OPERATOR_DEST;
+      case GSK_PORTER_DUFF_SOURCE_OVER_DEST:
+        return CAIRO_OPERATOR_OVER;
+      case GSK_PORTER_DUFF_DEST_OVER_SOURCE:
+        return CAIRO_OPERATOR_DEST_OVER;
+      case GSK_PORTER_DUFF_SOURCE_IN_DEST:
+        return CAIRO_OPERATOR_IN;
+      case GSK_PORTER_DUFF_DEST_IN_SOURCE:
+        return CAIRO_OPERATOR_DEST_IN;
+      case GSK_PORTER_DUFF_SOURCE_OUT_DEST:
+        return CAIRO_OPERATOR_OUT;
+      case GSK_PORTER_DUFF_DEST_OUT_SOURCE:
+        return CAIRO_OPERATOR_DEST_OUT;
+      case GSK_PORTER_DUFF_SOURCE_ATOP_DEST:
+        return CAIRO_OPERATOR_ATOP;
+      case GSK_PORTER_DUFF_DEST_ATOP_SOURCE:
+        return CAIRO_OPERATOR_DEST_ATOP;
+      case GSK_PORTER_DUFF_XOR:
+        return CAIRO_OPERATOR_XOR;
+      case GSK_PORTER_DUFF_CLEAR:
+        return CAIRO_OPERATOR_CLEAR;
+      default:
+        g_return_val_if_reached (CAIRO_OPERATOR_OVER);
+    }
+}
+
+static cairo_operator_t
+gsk_porter_duff_clears_background (GskPorterDuff porter_duff)
+{
+  switch (porter_duff)
+    {
+      case GSK_PORTER_DUFF_SOURCE:
+      case GSK_PORTER_DUFF_DEST_IN_SOURCE:
+      case GSK_PORTER_DUFF_SOURCE_OUT_DEST:
+      case GSK_PORTER_DUFF_DEST_OUT_SOURCE:
+      case GSK_PORTER_DUFF_DEST_ATOP_SOURCE:
+      case GSK_PORTER_DUFF_XOR:
+      case GSK_PORTER_DUFF_CLEAR:
+        return TRUE;
+
+      case GSK_PORTER_DUFF_DEST:
+      case GSK_PORTER_DUFF_SOURCE_OVER_DEST:
+      case GSK_PORTER_DUFF_DEST_OVER_SOURCE:
+      case GSK_PORTER_DUFF_SOURCE_IN_DEST:
+      case GSK_PORTER_DUFF_SOURCE_ATOP_DEST:
+        return FALSE;
+
+      default:
+        g_return_val_if_reached (TRUE);
+    }
+}
+
 /* apply a rectangle that bounds @rect in
  * pixel-aligned device coordinates.
  *
@@ -167,170 +254,6 @@ region_union_region_affine (cairo_region_t       *region,
       gdk_rectangle_transform_affine (&rect, scale_x, scale_y, offset_x, offset_y, &rect);
       cairo_region_union_rectangle (region, &rect);
     }
-}
-
-/* }}} */
-/* {{{ GSK_COLOR_NODE */
-
-/**
- * GskColorNode:
- *
- * A render node for a solid color.
- */
-struct _GskColorNode
-{
-  GskRenderNode render_node;
-  GdkColor color;
-};
-
-static void
-gsk_color_node_finalize (GskRenderNode *node)
-{
-  GskColorNode *self = (GskColorNode *) node;
-  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_COLOR_NODE));
-
-  gdk_color_finish (&self->color);
-
-  parent_class->finalize (node);
-}
-
-static void
-gsk_color_node_draw (GskRenderNode *node,
-                     cairo_t       *cr,
-                     GdkColorState *ccs)
-{
-  GskColorNode *self = (GskColorNode *) node;
-
-  gdk_cairo_set_source_color (cr, ccs, &self->color);
-  gdk_cairo_rect (cr, &node->bounds);
-  cairo_fill (cr);
-}
-
-static void
-gsk_color_node_diff (GskRenderNode *node1,
-                     GskRenderNode *node2,
-                     GskDiffData   *data)
-{
-  GskColorNode *self1 = (GskColorNode *) node1;
-  GskColorNode *self2 = (GskColorNode *) node2;
-
-  if (gsk_rect_equal (&node1->bounds, &node2->bounds) &&
-      gdk_color_equal (&self1->color, &self2->color))
-    return;
-
-  gsk_render_node_diff_impossible (node1, node2, data);
-}
-
-static void
-gsk_color_node_class_init (gpointer g_class,
-                           gpointer class_data)
-{
-  GskRenderNodeClass *node_class = g_class;
-
-  node_class->node_type = GSK_COLOR_NODE;
-
-  node_class->finalize = gsk_color_node_finalize;
-  node_class->draw = gsk_color_node_draw;
-  node_class->diff = gsk_color_node_diff;
-  node_class->replay = gsk_render_node_replay_as_self;
-}
-
-/**
- * gsk_color_node_get_color:
- * @node: (type GskColorNode): a `GskRenderNode`
- *
- * Retrieves the color of the given @node.
- *
- * The value returned by this function will not be correct
- * if the render node was created for a non-sRGB color.
- *
- * Returns: (transfer none): the color of the node
- */
-const GdkRGBA *
-gsk_color_node_get_color (const GskRenderNode *node)
-{
-  GskColorNode *self = (GskColorNode *) node;
-
-  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_COLOR_NODE), NULL);
-
-  /* NOTE: This is only correct for nodes with sRGB colors */
-  return (const GdkRGBA *) &self->color.values;
-}
-
-/*< private >
- * gsk_color_node_get_gdk_color:
- * @node: (type GskColorNode): a `GskRenderNode`
- *
- * Retrieves the color of the given @node.
- *
- * Returns: (transfer none): the color of the node
- */
-const GdkColor *
-gsk_color_node_get_gdk_color (const GskRenderNode *node)
-{
-  GskColorNode *self = (GskColorNode *) node;
-
-  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_COLOR_NODE), NULL);
-
-  return &self->color;
-}
-
-/**
- * gsk_color_node_new:
- * @rgba: a `GdkRGBA` specifying a color
- * @bounds: the rectangle to render the color into
- *
- * Creates a `GskRenderNode` that will render the color specified by @rgba into
- * the area given by @bounds.
- *
- * Returns: (transfer full) (type GskColorNode): A new `GskRenderNode`
- */
-GskRenderNode *
-gsk_color_node_new (const GdkRGBA         *rgba,
-                    const graphene_rect_t *bounds)
-{
-  GdkColor color;
-  GskRenderNode *node;
-
-  gdk_color_init_from_rgba (&color, rgba);
-  node = gsk_color_node_new2 (&color, bounds);
-  gdk_color_finish (&color);
-
-  return node;
-}
-
-/*< private >
- * gsk_color_node_new2:
- * @color: a `GdkColor` specifying a color
- * @bounds: the rectangle to render the color into
- *
- * Creates a `GskRenderNode` that will render the color specified by @color
- * into the area given by @bounds.
- *
- * Returns: (transfer full) (type GskColorNode): A new `GskRenderNode`
- */
-GskRenderNode *
-gsk_color_node_new2 (const GdkColor        *color,
-                     const graphene_rect_t *bounds)
-{
-  GskColorNode *self;
-  GskRenderNode *node;
-
-  g_return_val_if_fail (color != NULL, NULL);
-  g_return_val_if_fail (bounds != NULL, NULL);
-
-  self = gsk_render_node_alloc (GSK_COLOR_NODE);
-  node = (GskRenderNode *) self;
-  node->fully_opaque = gdk_color_is_opaque (color);
-  node->preferred_depth = GDK_MEMORY_NONE;
-  node->is_hdr = gdk_color_is_srgb (color);
-
-  gdk_color_init_copy (&self->color, color);
-
-  gsk_rect_init_from_rect (&node->bounds, bounds);
-  gsk_rect_normalize (&node->bounds);
-
-  return node;
 }
 
 /* }}} */
@@ -4001,530 +3924,6 @@ gsk_outset_shadow_node_get_blur_radius (const GskRenderNode *node)
 }
 
 /* }}} */
-/* {{{ GSK_CAIRO_NODE */
-
-/**
- * GskCairoNode:
- *
- * A render node for a Cairo surface.
- */
-struct _GskCairoNode
-{
-  GskRenderNode render_node;
-
-  cairo_surface_t *surface;
-};
-
-static void
-gsk_cairo_node_finalize (GskRenderNode *node)
-{
-  GskCairoNode *self = (GskCairoNode *) node;
-  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_CAIRO_NODE));
-
-  if (self->surface)
-    cairo_surface_destroy (self->surface);
-
-  parent_class->finalize (node);
-}
-
-static void
-gsk_cairo_node_draw (GskRenderNode *node,
-                     cairo_t       *cr,
-                     GdkColorState *ccs)
-{
-  GskCairoNode *self = (GskCairoNode *) node;
-
-  if (self->surface == NULL)
-    return;
-
-  if (gdk_color_state_equal (ccs, GDK_COLOR_STATE_SRGB))
-    {
-      cairo_set_source_surface (cr, self->surface, 0, 0);
-      cairo_paint (cr);
-    }
-  else
-    {
-      cairo_save (cr);
-      gdk_cairo_rect (cr, &node->bounds);
-      cairo_clip (cr);
-      cairo_push_group (cr);
-
-      cairo_set_source_surface (cr, self->surface, 0, 0);
-      cairo_paint (cr);
-      gdk_cairo_surface_convert_color_state (cairo_get_group_target (cr),
-                                             GDK_COLOR_STATE_SRGB,
-                                             ccs);
-      cairo_pop_group_to_source (cr);
-      cairo_paint (cr);
-      cairo_restore (cr);
-    }
-}
-
-static void
-gsk_cairo_node_class_init (gpointer g_class,
-                           gpointer class_data)
-{
-  GskRenderNodeClass *node_class = g_class;
-
-  node_class->node_type = GSK_CAIRO_NODE;
-
-  node_class->finalize = gsk_cairo_node_finalize;
-  node_class->draw = gsk_cairo_node_draw;
-  node_class->replay = gsk_render_node_replay_as_self;
-}
-
-/**
- * gsk_cairo_node_get_surface:
- * @node: (type GskCairoNode): a `GskRenderNode` for a Cairo surface
- *
- * Retrieves the Cairo surface used by the render node.
- *
- * Returns: (transfer none): a Cairo surface
- */
-cairo_surface_t *
-gsk_cairo_node_get_surface (GskRenderNode *node)
-{
-  GskCairoNode *self = (GskCairoNode *) node;
-
-  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_CAIRO_NODE), NULL);
-
-  return self->surface;
-}
-
-void
-gsk_cairo_node_set_surface (GskRenderNode   *node,
-                            cairo_surface_t *surface)
-{
-  GskCairoNode *self = (GskCairoNode *) node;
-
-  g_return_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_CAIRO_NODE));
-  g_return_if_fail (self->surface == NULL);
-
-  self->surface = cairo_surface_reference (surface);
-}
-
-/**
- * gsk_cairo_node_new:
- * @bounds: the rectangle to render to
- *
- * Creates a `GskRenderNode` that will render a cairo surface
- * into the area given by @bounds.
- *
- * You can draw to the cairo surface using [method@Gsk.CairoNode.get_draw_context].
- *
- * Returns: (transfer full) (type GskCairoNode): A new `GskRenderNode`
- */
-GskRenderNode *
-gsk_cairo_node_new (const graphene_rect_t *bounds)
-{
-  GskCairoNode *self;
-  GskRenderNode *node;
-
-  g_return_val_if_fail (bounds != NULL, NULL);
-
-  self = gsk_render_node_alloc (GSK_CAIRO_NODE);
-  node = (GskRenderNode *) self;
-  node->preferred_depth = gdk_color_state_get_depth (GDK_COLOR_STATE_SRGB);
-
-  gsk_rect_init_from_rect (&node->bounds, bounds);
-  gsk_rect_normalize (&node->bounds);
-
-  return node;
-}
-
-/**
- * gsk_cairo_node_get_draw_context:
- * @node: (type GskCairoNode): a `GskRenderNode` for a Cairo surface
- *
- * Creates a Cairo context for drawing using the surface associated
- * to the render node.
- *
- * If no surface exists yet, a surface will be created optimized for
- * rendering to @renderer.
- *
- * Returns: (transfer full): a Cairo context used for drawing; use
- *   cairo_destroy() when done drawing
- */
-cairo_t *
-gsk_cairo_node_get_draw_context (GskRenderNode *node)
-{
-  GskCairoNode *self = (GskCairoNode *) node;
-  int width, height;
-  cairo_t *res;
-
-  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_CAIRO_NODE), NULL);
-
-  width = ceilf (node->bounds.size.width);
-  height = ceilf (node->bounds.size.height);
-
-  if (width <= 0 || height <= 0)
-    {
-      cairo_surface_t *surface = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, 0, 0);
-      res = cairo_create (surface);
-      cairo_surface_destroy (surface);
-    }
-  else if (self->surface == NULL)
-    {
-      self->surface = cairo_recording_surface_create (CAIRO_CONTENT_COLOR_ALPHA,
-                                                      &(cairo_rectangle_t) {
-                                                          node->bounds.origin.x,
-                                                          node->bounds.origin.y,
-                                                          node->bounds.size.width,
-                                                          node->bounds.size.height
-                                                      });
-      res = cairo_create (self->surface);
-    }
-  else
-    {
-      res = cairo_create (self->surface);
-    }
-
-  gdk_cairo_rect (res, &node->bounds);
-  cairo_clip (res);
-
-  return res;
-}
-
-/* }}} */
-/* {{{ GSK_CONTAINER_NODE */
-
-/**
- * GskContainerNode:
- *
- * A render node that can contain other render nodes.
- */
-struct _GskContainerNode
-{
-  GskRenderNode render_node;
-
-  gboolean disjoint;
-  graphene_rect_t opaque; /* Can be 0 0 0 0 to mean no opacity */
-  guint n_children;
-  GskRenderNode **children;
-};
-
-static void
-gsk_container_node_finalize (GskRenderNode *node)
-{
-  GskContainerNode *container = (GskContainerNode *) node;
-  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_CONTAINER_NODE));
-
-  for (guint i = 0; i < container->n_children; i++)
-    gsk_render_node_unref (container->children[i]);
-
-  g_free (container->children);
-
-  parent_class->finalize (node);
-}
-
-static void
-gsk_container_node_draw (GskRenderNode *node,
-                         cairo_t       *cr,
-                         GdkColorState *ccs)
-{
-  GskContainerNode *container = (GskContainerNode *) node;
-  guint i;
-
-  for (i = 0; i < container->n_children; i++)
-    {
-      gsk_render_node_draw_ccs (container->children[i], cr, ccs);
-    }
-}
-
-static int
-gsk_container_node_compare_func (gconstpointer elem1, gconstpointer elem2, gpointer data)
-{
-  return gsk_render_node_can_diff ((const GskRenderNode *) elem1, (const GskRenderNode *) elem2) ? 0 : 1;
-}
-
-static GskDiffResult
-gsk_container_node_keep_func (gconstpointer elem1, gconstpointer elem2, gpointer user_data)
-{
-  GskDiffData *data = user_data;
-  gsk_render_node_diff ((GskRenderNode *) elem1, (GskRenderNode *) elem2, data);
-  if (cairo_region_num_rectangles (data->region) > MAX_RECTS_IN_DIFF)
-    return GSK_DIFF_ABORTED;
-
-  return GSK_DIFF_OK;
-}
-
-static GskDiffResult
-gsk_container_node_change_func (gconstpointer elem, gsize idx, gpointer user_data)
-{
-  const GskRenderNode *node = elem;
-  GskDiffData *data = user_data;
-  cairo_rectangle_int_t rect;
-
-  gsk_rect_to_cairo_grow (&node->bounds, &rect);
-  cairo_region_union_rectangle (data->region, &rect);
-  if (cairo_region_num_rectangles (data->region) > MAX_RECTS_IN_DIFF)
-    return GSK_DIFF_ABORTED;
-
-  return GSK_DIFF_OK;
-}
-
-static GskDiffSettings *
-gsk_container_node_get_diff_settings (void)
-{
-  static GskDiffSettings *settings = NULL;
-
-  if (G_LIKELY (settings))
-    return settings;
-
-  settings = gsk_diff_settings_new (gsk_container_node_compare_func,
-                                    gsk_container_node_keep_func,
-                                    gsk_container_node_change_func,
-                                    gsk_container_node_change_func);
-  gsk_diff_settings_set_allow_abort (settings, TRUE);
-
-  return settings;
-}
-
-static gboolean
-gsk_render_node_diff_multiple (GskRenderNode **nodes1,
-                               gsize           n_nodes1,
-                               GskRenderNode **nodes2,
-                               gsize           n_nodes2,
-                               GskDiffData    *data)
-{
-  return gsk_diff ((gconstpointer *) nodes1, n_nodes1,
-                   (gconstpointer *) nodes2, n_nodes2,
-                   gsk_container_node_get_diff_settings (),
-                   data) == GSK_DIFF_OK;
-}
-
-void
-gsk_container_node_diff_with (GskRenderNode *container,
-                              GskRenderNode *other,
-                              GskDiffData   *data)
-{
-  GskContainerNode *self = (GskContainerNode *) container;
-
-  if (gsk_render_node_diff_multiple (self->children,
-                                     self->n_children,
-                                     &other,
-                                     1,
-                                     data))
-    return;
-
-  gsk_render_node_diff_impossible (container, other, data);
-}
-
-static void
-gsk_container_node_diff (GskRenderNode *node1,
-                         GskRenderNode *node2,
-                         GskDiffData   *data)
-{
-  GskContainerNode *self1 = (GskContainerNode *) node1;
-  GskContainerNode *self2 = (GskContainerNode *) node2;
-
-  if (gsk_render_node_diff_multiple (self1->children,
-                                     self1->n_children,
-                                     self2->children,
-                                     self2->n_children,
-                                     data))
-    return;
-
-  gsk_render_node_diff_impossible (node1, node2, data);
-}
-
-static GskRenderNode *
-gsk_container_node_replay (GskRenderNode   *node,
-                           GskRenderReplay *replay)
-{
-  GskContainerNode *self = (GskContainerNode *) node;
-  GskRenderNode *result;
-  GPtrArray *array;
-  gboolean changed;
-  guint i;
-
-  array = g_ptr_array_new_with_free_func ((GDestroyNotify) gsk_render_node_unref);
-  changed = FALSE;
-
-  for (i = 0; i < self->n_children; i++)
-    {
-      GskRenderNode *replayed = gsk_render_replay_filter_node (replay, self->children[i]);
-
-      if (replayed != self->children[i])
-        changed = TRUE;
-
-      if (replayed != NULL)
-        g_ptr_array_add (array, replayed);
-    }
-
-  if (!changed)
-    result = gsk_render_node_ref (node);
-  else
-    result = gsk_container_node_new ((GskRenderNode **) array->pdata, array->len);
-
-  g_ptr_array_unref (array);
-
-  return result;
-}
-
-static gboolean
-gsk_container_node_get_opaque_rect (GskRenderNode   *node,
-                                    graphene_rect_t *opaque)
-{
-  GskContainerNode *self = (GskContainerNode *) node;
-
-  if (self->opaque.size.width <= 0 && self->opaque.size.height <= 0)
-    return FALSE;
-
-  *opaque = self->opaque;
-  return TRUE;
-}
-
-static void
-gsk_container_node_class_init (gpointer g_class,
-                               gpointer class_data)
-{
-  GskRenderNodeClass *node_class = g_class;
-
-  node_class->node_type = GSK_CONTAINER_NODE;
-
-  node_class->finalize = gsk_container_node_finalize;
-  node_class->draw = gsk_container_node_draw;
-  node_class->diff = gsk_container_node_diff;
-  node_class->replay = gsk_container_node_replay;
-  node_class->get_opaque_rect = gsk_container_node_get_opaque_rect;
-}
-
-/**
- * gsk_container_node_new:
- * @children: (array length=n_children) (transfer none): The children of the node
- * @n_children: Number of children in the @children array
- *
- * Creates a new `GskRenderNode` instance for holding the given @children.
- *
- * The new node will acquire a reference to each of the children.
- *
- * Returns: (transfer full) (type GskContainerNode): the new `GskRenderNode`
- */
-GskRenderNode *
-gsk_container_node_new (GskRenderNode **children,
-                        guint           n_children)
-{
-  GskContainerNode *self;
-  GskRenderNode *node;
-
-  self = gsk_render_node_alloc (GSK_CONTAINER_NODE);
-  node = (GskRenderNode *) self;
-
-  self->disjoint = TRUE;
-  self->n_children = n_children;
-
-  if (n_children == 0)
-    {
-      gsk_rect_init_from_rect (&node->bounds, graphene_rect_zero ());
-      node->preferred_depth = GDK_MEMORY_NONE;
-    }
-  else
-    {
-      graphene_rect_t child_opaque;
-      gboolean have_opaque;
-
-      self->children = g_malloc_n (n_children, sizeof (GskRenderNode *));
-
-      self->children[0] = gsk_render_node_ref (children[0]);
-      node->preferred_depth = children[0]->preferred_depth;
-      gsk_rect_init_from_rect (&node->bounds, &(children[0]->bounds));
-      have_opaque = gsk_render_node_get_opaque_rect (children[0], &self->opaque);
-      node->is_hdr = gsk_render_node_is_hdr (children[0]);
-
-      for (guint i = 1; i < n_children; i++)
-        {
-          self->children[i] = gsk_render_node_ref (children[i]);
-          self->disjoint = self->disjoint && !gsk_rect_intersects (&node->bounds, &(children[i]->bounds));
-          graphene_rect_union (&node->bounds, &(children[i]->bounds), &node->bounds);
-          node->preferred_depth = gdk_memory_depth_merge (node->preferred_depth, children[i]->preferred_depth);
-          if (gsk_render_node_get_opaque_rect (children[i], &child_opaque))
-            {
-              if (have_opaque)
-                gsk_rect_coverage (&self->opaque, &child_opaque, &self->opaque);
-              else
-                {
-                  self->opaque = child_opaque;
-                  have_opaque = TRUE;
-                }
-            }
-
-          node->is_hdr |= gsk_render_node_is_hdr (self->children[i]);
-        }
-
-      node->fully_opaque = have_opaque && graphene_rect_equal (&node->bounds, &self->opaque);
-   }
-
-  return node;
-}
-
-/**
- * gsk_container_node_get_n_children:
- * @node: (type GskContainerNode): a container `GskRenderNode`
- *
- * Retrieves the number of direct children of @node.
- *
- * Returns: the number of children of the `GskRenderNode`
- */
-guint
-gsk_container_node_get_n_children (const GskRenderNode *node)
-{
-  const GskContainerNode *self = (const GskContainerNode *) node;
-
-  return self->n_children;
-}
-
-/**
- * gsk_container_node_get_child:
- * @node: (type GskContainerNode): a container `GskRenderNode`
- * @idx: the position of the child to get
- *
- * Gets one of the children of @container.
- *
- * Returns: (transfer none): the @idx'th child of @container
- */
-GskRenderNode *
-gsk_container_node_get_child (const GskRenderNode *node,
-                              guint                idx)
-{
-  const GskContainerNode *self = (const GskContainerNode *) node;
-
-  g_return_val_if_fail (GSK_IS_RENDER_NODE_TYPE (node, GSK_CONTAINER_NODE), NULL);
-  g_return_val_if_fail (idx < self->n_children, NULL);
-
-  return self->children[idx];
-}
-
-GskRenderNode **
-gsk_container_node_get_children (const GskRenderNode *node,
-                                 guint               *n_children)
-{
-  const GskContainerNode *self = (const GskContainerNode *) node;
-
-  *n_children = self->n_children;
-
-  return self->children;
-}
-
-/*< private>
- * gsk_container_node_is_disjoint:
- * @node: a container `GskRenderNode`
- *
- * Returns `TRUE` if it is known that the child nodes are not
- * overlapping. There is no guarantee that they do overlap
- * if this function return FALSE.
- *
- * Returns: `TRUE` if children don't overlap
- */
-gboolean
-gsk_container_node_is_disjoint (const GskRenderNode *node)
-{
-  const GskContainerNode *self = (const GskContainerNode *) node;
-
-  return self->disjoint;
-}
-
-/* }}} */
 /* {{{ GSK_TRANSFORM_NODE */
 
 /**
@@ -4771,6 +4170,7 @@ gsk_transform_node_new (GskRenderNode *child,
 
   node->preferred_depth = gsk_render_node_get_preferred_depth (child);
   node->is_hdr = gsk_render_node_is_hdr (child);
+  node->clears_background = gsk_render_node_clears_background (child);
 
   return node;
 }
@@ -5724,6 +5124,7 @@ gsk_clip_node_new (GskRenderNode         *child,
 
   node->preferred_depth = gsk_render_node_get_preferred_depth (child);
   node->is_hdr = gsk_render_node_is_hdr (child);
+  node->clears_background = gsk_render_node_clears_background (child);
 
   return node;
 }
@@ -5930,6 +5331,7 @@ gsk_rounded_clip_node_new (GskRenderNode         *child,
 
   node->preferred_depth = gsk_render_node_get_preferred_depth (child);
   node->is_hdr = gsk_render_node_is_hdr (child);
+  node->clears_background = gsk_render_node_clears_background (child);
 
   return node;
 }
@@ -6123,6 +5525,7 @@ gsk_fill_node_new (GskRenderNode *child,
   node = (GskRenderNode *) self;
   node->preferred_depth = gsk_render_node_get_preferred_depth (child);
   node->is_hdr = gsk_render_node_is_hdr (child);
+  node->clears_background = gsk_render_node_clears_background (child);
 
   self->child = gsk_render_node_ref (child);
   self->path = gsk_path_ref (path);
@@ -6356,6 +5759,7 @@ gsk_stroke_node_new (GskRenderNode   *child,
   node = (GskRenderNode *) self;
   node->preferred_depth = gsk_render_node_get_preferred_depth (child);
   node->is_hdr = gsk_render_node_is_hdr (child);
+  node->clears_background = gsk_render_node_clears_background (child);
 
   self->child = gsk_render_node_ref (child);
   self->path = gsk_path_ref (path);
@@ -8051,6 +7455,7 @@ struct _GskMaskNode
   GskRenderNode *mask;
   GskRenderNode *source;
   GskMaskMode mask_mode;
+  GskPorterDuff porter_duff;
 };
 
 static void
@@ -8156,6 +7561,7 @@ gsk_mask_node_draw (GskRenderNode *node,
       g_assert_not_reached ();
     }
 
+  cairo_set_operator (cr, gsk_porter_duff_to_cairo_operator (self->porter_duff));
   cairo_mask (cr, mask_pattern);
 
   cairo_pattern_destroy (mask_pattern);
@@ -8169,7 +7575,8 @@ gsk_mask_node_diff (GskRenderNode *node1,
   GskMaskNode *self1 = (GskMaskNode *) node1;
   GskMaskNode *self2 = (GskMaskNode *) node2;
 
-  if (self1->mask_mode != self2->mask_mode)
+  if (self1->mask_mode != self2->mask_mode ||
+      self1->porter_duff != self2->porter_duff)
     {
       gsk_render_node_diff_impossible (node1, node2, data);
       return;
@@ -8232,6 +7639,64 @@ gsk_mask_node_class_init (gpointer g_class,
 }
 
 /**
+ * gsk_mask_node_new_porter_duff:
+ * @source: The source node to be drawn
+ * @mask: The node to be used as mask
+ * @mask_mode: The mask mode to use
+ *
+ * Creates a `GskRenderNode` that will combine a source with the
+ * destination using the given Porter Duff operation wherever the
+ * mask is opaque according to the mask mode.
+ *
+ * The @mask_mode determines how the 'mask values' are derived from
+ * the colors of the @mask.
+ *
+ * Returns: (transfer full) (type GskMaskNode): A new `GskRenderNode`
+ *
+ * Since: 4.22
+ */
+GskRenderNode *
+gsk_mask_node_new_porter_duff (GskRenderNode *source,
+                               GskRenderNode *mask,
+                               GskMaskMode    mask_mode,
+                               GskPorterDuff  porter_duff)
+{
+  GskMaskNode *self;
+
+  g_return_val_if_fail (GSK_IS_RENDER_NODE (source), NULL);
+  g_return_val_if_fail (GSK_IS_RENDER_NODE (mask), NULL);
+
+  self = gsk_render_node_alloc (GSK_MASK_NODE);
+  self->source = gsk_render_node_ref (source);
+  self->mask = gsk_render_node_ref (mask);
+  self->mask_mode = mask_mode;
+  self->porter_duff = porter_duff;
+
+  if (gsk_porter_duff_is_bound_by_source (porter_duff))
+    {
+      if (mask_mode == GSK_MASK_MODE_INVERTED_ALPHA)
+        self->render_node.bounds = source->bounds;
+      else if (!gsk_rect_intersection (&source->bounds, &mask->bounds, &self->render_node.bounds))
+        self->render_node.bounds = *graphene_rect_zero ();
+    }
+  else
+    {
+      if (mask_mode == GSK_MASK_MODE_INVERTED_ALPHA)
+        {
+          g_warning_once ("FIXME: The boundedness of porter-duff operations with inverted alphas mask mode is undefined.");
+        }
+      self->render_node.bounds = mask->bounds;
+    }
+
+  self->render_node.preferred_depth = gsk_render_node_get_preferred_depth (source);
+  self->render_node.is_hdr = gsk_render_node_is_hdr (source) ||
+                             gsk_render_node_is_hdr (mask);
+  self->render_node.clears_background = gsk_porter_duff_clears_background (porter_duff);
+
+  return &self->render_node;
+}
+
+/**
  * gsk_mask_node_new:
  * @source: The source node to be drawn
  * @mask: The node to be used as mask
@@ -8252,26 +7717,7 @@ gsk_mask_node_new (GskRenderNode *source,
                    GskRenderNode *mask,
                    GskMaskMode    mask_mode)
 {
-  GskMaskNode *self;
-
-  g_return_val_if_fail (GSK_IS_RENDER_NODE (source), NULL);
-  g_return_val_if_fail (GSK_IS_RENDER_NODE (mask), NULL);
-
-  self = gsk_render_node_alloc (GSK_MASK_NODE);
-  self->source = gsk_render_node_ref (source);
-  self->mask = gsk_render_node_ref (mask);
-  self->mask_mode = mask_mode;
-
-  if (mask_mode == GSK_MASK_MODE_INVERTED_ALPHA)
-    self->render_node.bounds = source->bounds;
-  else if (!gsk_rect_intersection (&source->bounds, &mask->bounds, &self->render_node.bounds))
-    self->render_node.bounds = *graphene_rect_zero ();
-
-  self->render_node.preferred_depth = gsk_render_node_get_preferred_depth (source);
-  self->render_node.is_hdr = gsk_render_node_is_hdr (source) ||
-                             gsk_render_node_is_hdr (mask);
-
-  return &self->render_node;
+  return gsk_mask_node_new_porter_duff (source, mask, mask_mode, GSK_PORTER_DUFF_SOURCE_OVER_DEST);
 }
 
 /**
@@ -8316,7 +7762,7 @@ gsk_mask_node_get_mask (const GskRenderNode *node)
 
 /**
  * gsk_mask_node_get_mask_mode:
- * @node: (type GskMaskNode): a blending `GskRenderNode`
+ * @node: (type GskMaskNode): a mask `GskRenderNode`
  *
  * Retrieves the mask mode used by @node.
  *
@@ -8332,179 +7778,21 @@ gsk_mask_node_get_mask_mode (const GskRenderNode *node)
   return self->mask_mode;
 }
 
-/* }}} */
-/* {{{ GSK_DEBUG_NODE */
-
 /**
- * GskDebugNode:
+ * gsk_mask_node_get_porter_duff:
+ * @node: (type GskMaskNode): a mask `GskRenderNode`
  *
- * A render node that emits a debugging message when drawing its
- * child node.
- */
-struct _GskDebugNode
-{
-  GskRenderNode render_node;
-
-  GskRenderNode *child;
-  char *message;
-};
-
-static void
-gsk_debug_node_finalize (GskRenderNode *node)
-{
-  GskDebugNode *self = (GskDebugNode *) node;
-  GskRenderNodeClass *parent_class = g_type_class_peek (g_type_parent (GSK_TYPE_DEBUG_NODE));
-
-  gsk_render_node_unref (self->child);
-  g_free (self->message);
-
-  parent_class->finalize (node);
-}
-
-static void
-gsk_debug_node_draw (GskRenderNode *node,
-                     cairo_t       *cr,
-                     GdkColorState *ccs)
-{
-  GskDebugNode *self = (GskDebugNode *) node;
-
-  gsk_render_node_draw_ccs (self->child, cr, ccs);
-}
-
-static gboolean
-gsk_debug_node_can_diff (const GskRenderNode *node1,
-                         const GskRenderNode *node2)
-{
-  GskDebugNode *self1 = (GskDebugNode *) node1;
-  GskDebugNode *self2 = (GskDebugNode *) node2;
-
-  return gsk_render_node_can_diff (self1->child, self2->child);
-}
-
-static void
-gsk_debug_node_diff (GskRenderNode *node1,
-                     GskRenderNode *node2,
-                     GskDiffData   *data)
-{
-  GskDebugNode *self1 = (GskDebugNode *) node1;
-  GskDebugNode *self2 = (GskDebugNode *) node2;
-
-  gsk_render_node_diff (self1->child, self2->child, data);
-}
-
-static gboolean
-gsk_debug_node_get_opaque_rect (GskRenderNode   *node,
-                                graphene_rect_t *out_opaque)
-{
-  GskDebugNode *self = (GskDebugNode *) node;
-
-  return gsk_render_node_get_opaque_rect (self->child, out_opaque);
-}
-
-static GskRenderNode *
-gsk_debug_node_replay (GskRenderNode   *node,
-                       GskRenderReplay *replay)
-{
-  GskDebugNode *self = (GskDebugNode *) node;
-  GskRenderNode *result, *child;
-
-  child = gsk_render_replay_filter_node (replay, self->child);
-
-  if (child == NULL)
-    return NULL;
-
-  if (child == self->child)
-    result = gsk_render_node_ref (node);
-  else
-    result = gsk_debug_node_new (child, self->message);
-
-  gsk_render_node_unref (child);
-
-  return result;
-}
-
-static void
-gsk_debug_node_class_init (gpointer g_class,
-                           gpointer class_data)
-{
-  GskRenderNodeClass *node_class = g_class;
-
-  node_class->node_type = GSK_DEBUG_NODE;
-
-  node_class->finalize = gsk_debug_node_finalize;
-  node_class->draw = gsk_debug_node_draw;
-  node_class->can_diff = gsk_debug_node_can_diff;
-  node_class->diff = gsk_debug_node_diff;
-  node_class->replay = gsk_debug_node_replay;
-  node_class->get_opaque_rect = gsk_debug_node_get_opaque_rect;
-}
-
-/**
- * gsk_debug_node_new:
- * @child: The child to add debug info for
- * @message: (transfer full): The debug message
+ * Retrieves the porter-duff operation used to combine the source
+ * with the destination.
  *
- * Creates a `GskRenderNode` that will add debug information about
- * the given @child.
- *
- * Adding this node has no visual effect.
- *
- * Returns: (transfer full) (type GskDebugNode): A new `GskRenderNode`
- */
-GskRenderNode *
-gsk_debug_node_new (GskRenderNode *child,
-                    char          *message)
-{
-  GskDebugNode *self;
-  GskRenderNode *node;
-
-  g_return_val_if_fail (GSK_IS_RENDER_NODE (child), NULL);
-
-  self = gsk_render_node_alloc (GSK_DEBUG_NODE);
-  node = (GskRenderNode *) self;
-  node->fully_opaque = child->fully_opaque;
-
-  self->child = gsk_render_node_ref (child);
-  self->message = message;
-
-  gsk_rect_init_from_rect (&node->bounds, &child->bounds);
-
-  node->preferred_depth = gsk_render_node_get_preferred_depth (child);
-  self->render_node.is_hdr = gsk_render_node_is_hdr (child);
-
-  return node;
-}
-
-/**
- * gsk_debug_node_get_child:
- * @node: (type GskDebugNode): a debug `GskRenderNode`
- *
- * Gets the child node that is getting drawn by the given @node.
- *
- * Returns: (transfer none): the child `GskRenderNode`
+ * Returns: the porter-duff operation
  **/
-GskRenderNode *
-gsk_debug_node_get_child (const GskRenderNode *node)
+GskPorterDuff
+gsk_mask_node_get_porter_duff (const GskRenderNode *node)
 {
-  const GskDebugNode *self = (const GskDebugNode *) node;
+  const GskMaskNode *self = (const GskMaskNode *) node;
 
-  return self->child;
-}
-
-/**
- * gsk_debug_node_get_message:
- * @node: (type GskDebugNode): a debug `GskRenderNode`
- *
- * Gets the debug message that was set on this node
- *
- * Returns: (transfer none): The debug message
- **/
-const char *
-gsk_debug_node_get_message (const GskRenderNode *node)
-{
-  const GskDebugNode *self = (const GskDebugNode *) node;
-
-  return self->message;
+  return self->porter_duff;
 }
 
 /* }}} */
@@ -8961,6 +8249,7 @@ gsk_subsurface_node_new (GskRenderNode *child,
 
   node->preferred_depth = gsk_render_node_get_preferred_depth (child);
   node->is_hdr = gsk_render_node_is_hdr (child);
+  node->clears_background = gsk_render_node_clears_background (child);
 
   return node;
 }
@@ -9471,9 +8760,6 @@ type_name ## _get_type (void) { \
   return gsk_render_node_types[TYPE_ENUM_VALUE]; \
 }
 
-GSK_DEFINE_RENDER_NODE_TYPE (gsk_container_node, GSK_CONTAINER_NODE)
-GSK_DEFINE_RENDER_NODE_TYPE (gsk_cairo_node, GSK_CAIRO_NODE)
-GSK_DEFINE_RENDER_NODE_TYPE (gsk_color_node, GSK_COLOR_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_linear_gradient_node, GSK_LINEAR_GRADIENT_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_repeating_linear_gradient_node, GSK_REPEATING_LINEAR_GRADIENT_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_radial_gradient_node, GSK_RADIAL_GRADIENT_NODE)
@@ -9499,7 +8785,6 @@ GSK_DEFINE_RENDER_NODE_TYPE (gsk_text_node, GSK_TEXT_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_blur_node, GSK_BLUR_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_mask_node, GSK_MASK_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_gl_shader_node, GSK_GL_SHADER_NODE)
-GSK_DEFINE_RENDER_NODE_TYPE (gsk_debug_node, GSK_DEBUG_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_subsurface_node, GSK_SUBSURFACE_NODE)
 GSK_DEFINE_RENDER_NODE_TYPE (gsk_component_transfer_node, GSK_COMPONENT_TRANSFER_NODE)
 
@@ -9513,9 +8798,9 @@ GSK_DEFINE_RENDER_NODE_TYPE (gsk_component_transfer_node, GSK_COMPONENT_TRANSFER
 static void
 gsk_render_node_init_types_once (void)
 {
-  GSK_INIT_NODE_TYPE (GSK_CONTAINER_NODE, GskContainerNode, gsk_container_node)
-  GSK_INIT_NODE_TYPE (GSK_CAIRO_NODE, GskCairoNode, gsk_cairo_node)
-  GSK_INIT_NODE_TYPE (GSK_COLOR_NODE, GskColorNode, gsk_color_node)
+  gsk_render_node_types[GSK_CONTAINER_NODE] = gsk_container_node_get_type ();
+  gsk_render_node_types[GSK_CAIRO_NODE] = gsk_cairo_node_get_type ();
+  gsk_render_node_types[GSK_COLOR_NODE] = gsk_color_node_get_type ();
   GSK_INIT_NODE_TYPE (GSK_LINEAR_GRADIENT_NODE, GskLinearGradientNode, gsk_linear_gradient_node)
   GSK_INIT_NODE_TYPE_WITH_STRUCT (GSK_REPEATING_LINEAR_GRADIENT_NODE, GskRepeatingLinearGradientNode, GskLinearGradientNode, gsk_repeating_linear_gradient_node)
   GSK_INIT_NODE_TYPE (GSK_RADIAL_GRADIENT_NODE, GskRadialGradientNode, gsk_radial_gradient_node)
@@ -9541,11 +8826,13 @@ gsk_render_node_init_types_once (void)
 G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   GSK_INIT_NODE_TYPE (GSK_GL_SHADER_NODE, GskGLShaderNode, gsk_gl_shader_node)
 G_GNUC_END_IGNORE_DEPRECATIONS
-  GSK_INIT_NODE_TYPE (GSK_DEBUG_NODE, GskDebugNode, gsk_debug_node)
+  gsk_render_node_types[GSK_DEBUG_NODE] = gsk_debug_node_get_type ();
   GSK_INIT_NODE_TYPE (GSK_FILL_NODE, GskFillNode, gsk_fill_node)
   GSK_INIT_NODE_TYPE (GSK_STROKE_NODE, GskStrokeNode, gsk_stroke_node)
   GSK_INIT_NODE_TYPE (GSK_SUBSURFACE_NODE, GskSubsurfaceNode, gsk_subsurface_node)
   GSK_INIT_NODE_TYPE (GSK_COMPONENT_TRANSFER_NODE, GskComponentTransferNode, gsk_component_transfer_node)
+  gsk_render_node_types[GSK_COPY_NODE] = gsk_copy_node_get_type ();
+  gsk_render_node_types[GSK_PASTE_NODE] = gsk_paste_node_get_type ();
 }
 
 /*< private >

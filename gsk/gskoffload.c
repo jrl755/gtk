@@ -22,14 +22,17 @@
 
 #include "gskoffloadprivate.h"
 
+#include "gskcolornodeprivate.h"
+#include "gskcontainernodeprivate.h"
+#include "gskdebugnode.h"
+#include "gskdebugprivate.h"
 #include "gskrendernode.h"
 #include "gskrectprivate.h"
-#include "gskroundedrectprivate.h"
-#include "gsktransformprivate.h"
-#include "gskdebugprivate.h"
 #include "gskrendernodeprivate.h"
-#include "gdksurfaceprivate.h"
+#include "gskroundedrectprivate.h"
 #include "gdkrgbaprivate.h"
+#include "gdksurfaceprivate.h"
+#include "gsktransformprivate.h"
 
 #include <graphene.h>
 
@@ -563,6 +566,8 @@ visit_node (GskOffload    *self,
     case GSK_FILL_NODE:
     case GSK_STROKE_NODE:
     case GSK_COMPONENT_TRANSFER_NODE:
+    case GSK_COPY_NODE:
+    case GSK_PASTE_NODE:
       break;
 
     case GSK_CLIP_NODE:
