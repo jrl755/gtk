@@ -54,6 +54,10 @@
 #include <epoxy/egl.h>
 #endif
 
+#ifdef GDK_WINDOWING_X11
+#include "x11/gdkx11surface.h"
+#endif
+
 /**
  * GdkSurface:
  *
@@ -74,6 +78,9 @@ struct _GdkSurfacePrivate
 {
   cairo_region_t *opaque_region;
   cairo_rectangle_int_t opaque_rect; /* This is different from the region */
+#ifdef GDK_WINDOWING_X11
+  int opaque_region_scale; /* only used for X11 backend */
+#endif
 
   GdkDrawContext *attached_context;
   gpointer widget;
@@ -2054,12 +2061,28 @@ void
 gdk_surface_set_input_region (GdkSurface     *surface,
                               cairo_region_t *region)
 {
+  gboolean region_unchanged;
+
   g_return_if_fail (GDK_IS_SURFACE (surface));
 
   if (GDK_SURFACE_DESTROYED (surface))
     return;
 
-  if (cairo_region_equal (surface->input_region, region))
+  region_unchanged = cairo_region_equal (surface->input_region, region);
+
+#ifdef GDK_WINDOWING_X11
+  if (GDK_IS_X11_SURFACE (surface))
+    {
+      int current_scale = gdk_surface_get_scale (surface);
+
+      region_unchanged = region_unchanged &&
+        (surface->input_region_scale == current_scale);
+
+      surface->input_region_scale = current_scale;
+    }
+#endif
+
+  if (region_unchanged)
     return;
 
   if (surface->input_region)
@@ -2635,11 +2658,26 @@ gdk_surface_set_opaque_region (GdkSurface      *surface,
                                cairo_region_t *region)
 {
   GdkSurfacePrivate *priv = gdk_surface_get_instance_private (surface);
+  gboolean region_unchanged;
 
   g_return_if_fail (GDK_IS_SURFACE (surface));
   g_return_if_fail (!GDK_SURFACE_DESTROYED (surface));
 
-  if (cairo_region_equal (priv->opaque_region, region))
+  region_unchanged = cairo_region_equal (priv->opaque_region, region);
+
+#ifdef GDK_WINDOWING_X11
+  if (GDK_IS_X11_SURFACE (surface))
+    {
+      int current_scale = gdk_surface_get_scale (surface);
+
+      region_unchanged = region_unchanged &&
+        (priv->opaque_region_scale == current_scale);
+
+      priv->opaque_region_scale = current_scale;
+    }
+#endif
+
+  if (region_unchanged)
     return;
 
   g_clear_pointer (&priv->opaque_region, cairo_region_destroy);
@@ -2658,12 +2696,28 @@ gdk_surface_set_opaque_rect (GdkSurface            *self,
   GdkSurfacePrivate *priv = gdk_surface_get_instance_private (self);
   cairo_rectangle_int_t opaque;
 
+  gboolean rect_unchanged;
+
   if (rect)
     gsk_rect_to_cairo_shrink (rect, &opaque);
   else
     opaque = (cairo_rectangle_int_t) { 0, 0, 0, 0 };
 
-  if (gdk_rectangle_equal (&priv->opaque_rect, &opaque))
+  rect_unchanged = gdk_rectangle_equal (&priv->opaque_rect, &opaque);
+
+#ifdef GDK_WINDOWING_X11
+  if (GDK_IS_X11_SURFACE (self))
+    {
+      int current_scale = gdk_surface_get_scale (self);
+
+      rect_unchanged = rect_unchanged &&
+        (priv->opaque_region_scale == current_scale);
+
+      priv->opaque_region_scale = current_scale;
+    }
+#endif
+
+  if (rect_unchanged)
     return;
 
   priv->opaque_rect = opaque;
@@ -3185,7 +3239,7 @@ gdk_surface_set_attached_context (GdkSurface     *self,
                                   GdkDrawContext *context)
 {
   GdkSurfacePrivate *priv = gdk_surface_get_instance_private (self);
-  
+
   priv->attached_context = context;
 }
 

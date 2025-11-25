@@ -87,6 +87,9 @@ struct _GdkSurface
   GHashTable *device_cursor;
 
   cairo_region_t *input_region;
+#ifdef GDK_WINDOWING_X11
+  int input_region_scale; /* only used for X11 backend */
+#endif
 
   GList *devices_inside;
 
